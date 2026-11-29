@@ -24,6 +24,8 @@ const (
 	DefaultTokenURL = "https://api.schwabapi.com/v1/oauth/token" //nolint:gosec // public OAuth endpoint URL, not a credential
 
 	defaultTokenSkew = 60 * time.Second
+
+	defaultAuthHTTPTimeout = 30 * time.Second
 )
 
 // ErrNoToken is returned when no OAuth token or refresh token is available.
@@ -41,7 +43,9 @@ type Token struct {
 }
 
 // Valid reports whether the access token is non-empty and not expired
-// at now, accounting for skew.
+// at now, accounting for skew. A token with a zero ExpiresAt is treated as
+// never expiring; it is only refreshed if it is invalidated, eg. by
+// Authenticator.Invalidate following a 401 response.
 func (t Token) Valid(now time.Time, skew time.Duration) bool {
 	if t.AccessToken == "" {
 		return false
@@ -90,7 +94,8 @@ func (m *MemoryTokenStore) Save(_ context.Context, token Token) error {
 // AuthOption configures an Authenticator.
 type AuthOption func(a *Authenticator)
 
-// WithAuthHTTPClient sets the HTTP client used for token requests.
+// WithAuthHTTPClient sets the HTTP client used for token requests. The
+// default is an http.Client with a 30 second timeout.
 func WithAuthHTTPClient(client *http.Client) AuthOption {
 	return func(a *Authenticator) {
 		if client != nil {
@@ -155,7 +160,7 @@ func NewAuthenticator(clientID, clientSecret, redirectURI string, opts ...AuthOp
 		redirectURI:  redirectURI,
 		authorizeURL: DefaultAuthorizeURL,
 		tokenURL:     DefaultTokenURL,
-		httpClient:   http.DefaultClient,
+		httpClient:   &http.Client{Timeout: defaultAuthHTTPTimeout},
 		skew:         defaultTokenSkew,
 		now:          time.Now,
 	}
@@ -222,7 +227,7 @@ func (a *Authenticator) Token(ctx context.Context) (Token, error) {
 	if !a.loaded && a.store != nil {
 		tok, err := a.store.Load(ctx)
 		if err != nil && !errors.Is(err, ErrNoToken) {
-			return Token{}, fmt.Errorf("loading token: %w", err)
+			return Token{}, fmt.Errorf("schwab: loading token: %w", err)
 		}
 		if err == nil {
 			a.token = tok
@@ -241,10 +246,18 @@ func (a *Authenticator) Token(ctx context.Context) (Token, error) {
 	if err != nil {
 		return Token{}, err
 	}
-	if tok.RefreshToken == "" {
-		tok.RefreshToken = a.token.RefreshToken
-	}
 	return a.saveLocked(ctx, tok)
+}
+
+// Invalidate discards the current access token, but not the refresh token,
+// so that the next call to Token obtains a new access token. It is called by
+// Client when a request is rejected with 401 Unauthorized, eg. because the
+// access token was revoked before its expiry time.
+func (a *Authenticator) Invalidate() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.token.AccessToken = ""
+	a.token.ExpiresAt = time.Time{}
 }
 
 // WithAuthorization implements operations.Auth by setting the Bearer token
@@ -263,23 +276,32 @@ func (a *Authenticator) saveLocked(ctx context.Context, tok Token) (Token, error
 	a.loaded = true
 	if a.store != nil {
 		if err := a.store.Save(ctx, tok); err != nil {
-			return tok, fmt.Errorf("saving token: %w", err)
+			return tok, fmt.Errorf("schwab: saving token: %w", err)
 		}
 	}
 	return tok, nil
 }
 
+// refresh exchanges refreshToken for a new token. The returned token retains
+// refreshToken if the server does not issue a new one.
 func (a *Authenticator) refresh(ctx context.Context, refreshToken string) (Token, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
-	return a.requestToken(ctx, form)
+	tok, err := a.requestToken(ctx, form)
+	if err != nil {
+		return Token{}, err
+	}
+	if tok.RefreshToken == "" {
+		tok.RefreshToken = refreshToken
+	}
+	return tok, nil
 }
 
 func (a *Authenticator) requestToken(ctx context.Context, form url.Values) (Token, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return Token{}, fmt.Errorf("creating token request: %w", err)
+		return Token{}, fmt.Errorf("schwab: creating token request: %w", err)
 	}
 	req.SetBasicAuth(a.clientID, a.clientSecret)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -287,21 +309,21 @@ func (a *Authenticator) requestToken(ctx context.Context, form url.Values) (Toke
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return Token{}, fmt.Errorf("executing token request: %w", err)
+		return Token{}, fmt.Errorf("schwab: executing token request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return Token{}, fmt.Errorf("reading token response: %w", err)
+		return Token{}, fmt.Errorf("schwab: reading token response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Token{}, fmt.Errorf("token endpoint returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return Token{}, fmt.Errorf("schwab: token endpoint returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 
 	var tok Token
 	if err := json.Unmarshal(body, &tok); err != nil {
-		return Token{}, fmt.Errorf("decoding token response: %w", err)
+		return Token{}, fmt.Errorf("schwab: decoding token response: %w", err)
 	}
 	if tok.ExpiresIn > 0 {
 		tok.ExpiresAt = a.now().Add(time.Duration(tok.ExpiresIn) * time.Second)

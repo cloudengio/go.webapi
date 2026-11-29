@@ -6,10 +6,12 @@ package schwab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"cloudeng.io/webapi/operations"
@@ -37,11 +39,25 @@ func WithHTTPClient(client *http.Client) Option {
 
 // WithAuth sets the operations.Auth implementation (such as *Authenticator)
 // used to authorize API requests.
+//
+// If auth also implements Invalidate() (as *Authenticator does), it is called
+// when a request is rejected with 401 Unauthorized so that the next request
+// obtains a fresh access token; idempotent requests (GET and DELETE) are then
+// retried once.
 func WithAuth(auth operations.Auth) Option {
 	return func(c *Client) {
 		if auth != nil {
-			c.opOpts = append(c.opOpts, operations.WithAuth(auth))
+			c.auth = auth
 		}
+	}
+}
+
+// WithOrderGuard sets the OrderGuard used by PlaceOrder and ReplaceOrder to
+// reject duplicate order submissions. By default, a Client uses
+// NewOrderGuard(DefaultDuplicateOrderWindow). Passing nil disables the guard.
+func WithOrderGuard(g *OrderGuard) Option {
+	return func(c *Client) {
+		c.orderGuard = g
 	}
 }
 
@@ -63,6 +79,10 @@ func WithLogger(logger *slog.Logger) Option {
 
 // WithOperationOptions appends raw cloudeng.io/webapi/operations.Option values
 // (such as operations.WithRateController) to the underlying endpoint options.
+// Requests that place or replace orders are always issued with
+// operations.WithNoRetries, regardless of any rate controller backoff
+// configured here, so that a request that timed out, but may nonetheless have
+// been processed by Schwab, is never resent automatically.
 func WithOperationOptions(opts ...operations.Option) Option {
 	return func(c *Client) {
 		c.opOpts = append(c.opOpts, opts...)
@@ -71,8 +91,10 @@ func WithOperationOptions(opts ...operations.Option) Option {
 
 // Client is a client for the Charles Schwab Developer API for Individuals.
 type Client struct {
-	baseURL string
-	opOpts  []operations.Option
+	baseURL    string
+	opOpts     []operations.Option
+	auth       operations.Auth
+	orderGuard *OrderGuard
 }
 
 // New creates a new Schwab API Client.
@@ -87,11 +109,59 @@ func New(opts ...Option) *Client {
 				http.StatusNoContent,
 			),
 		},
+		orderGuard: NewOrderGuard(DefaultDuplicateOrderWindow),
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.auth != nil {
+		c.opOpts = append(c.opOpts, operations.WithAuth(&clientAuth{auth: c.auth}))
+	}
 	return c
+}
+
+// OrderGuard returns the OrderGuard used by the client, or nil if
+// duplicate order detection is disabled.
+func (c *Client) OrderGuard() *OrderGuard {
+	return c.orderGuard
+}
+
+// clientAuth wraps the configured operations.Auth so that a failure to
+// authorize a request, which happens before the request is sent, can be
+// distinguished from a failure to complete it.
+type clientAuth struct {
+	auth operations.Auth
+}
+
+func (a *clientAuth) WithAuthorization(ctx context.Context, req *http.Request) error {
+	if err := a.auth.WithAuthorization(ctx, req); err != nil {
+		return &authError{err: err}
+	}
+	return nil
+}
+
+// authError is returned when a request could not be authorized and was
+// therefore never sent.
+type authError struct {
+	err error
+}
+
+func (e *authError) Error() string { return e.err.Error() }
+func (e *authError) Unwrap() error { return e.err }
+
+// invalidateOnUnauthorized calls Invalidate on the configured auth, if it
+// supports it, when err reports a 401 response. It reports whether it did so.
+func (c *Client) invalidateOnUnauthorized(err error) bool {
+	var oerr *operations.Error
+	if !errors.As(err, &oerr) || oerr.StatusCode != http.StatusUnauthorized {
+		return false
+	}
+	inv, ok := c.auth.(interface{ Invalidate() })
+	if !ok {
+		return false
+	}
+	inv.Invalidate()
+	return true
 }
 
 func (c *Client) endpointURL(path string, query url.Values) string {
@@ -104,7 +174,11 @@ func (c *Client) endpointURL(path string, query url.Values) string {
 
 func doGet[T any](ctx context.Context, c *Client, path string, query url.Values) (T, error) {
 	ep := operations.NewEndpoint[T](c.opOpts...)
-	res, _, _, err := ep.Get(ctx, c.endpointURL(path, query))
+	u := c.endpointURL(path, query)
+	res, _, _, err := ep.Get(ctx, u)
+	if err != nil && c.invalidateOnUnauthorized(err) {
+		res, _, _, err = ep.Get(ctx, u)
+	}
 	if err != nil {
 		var zero T
 		return zero, err
@@ -112,14 +186,28 @@ func doGet[T any](ctx context.Context, c *Client, path string, query url.Values)
 	return res, nil
 }
 
-func doMutate[Req, Resp any](ctx context.Context, c *Client, method, path string, body Req) (Resp, *http.Response, error) {
-	ep := operations.NewPutEndpoint[Req, Resp](c.opOpts...)
-	req, err := http.NewRequestWithContext(ctx, method, c.endpointURL(path, nil), nil)
-	if err != nil {
-		var zero Resp
-		return zero, nil, fmt.Errorf("creating %s request: %w", method, err)
+// doMutate issues a request with a body. Unless retry is true, the request
+// is issued at most once (see operations.WithNoRetries) and is not resent
+// after a 401 response.
+func doMutate[Req, Resp any](ctx context.Context, c *Client, method, path string, body Req, retry bool) (Resp, *http.Response, error) {
+	opts := c.opOpts
+	if !retry {
+		opts = append(slices.Clip(opts), operations.WithNoRetries())
 	}
-	res, _, _, resp, err := ep.IssueRequest(ctx, req, body)
+	ep := operations.NewPutEndpoint[Req, Resp](opts...)
+	issue := func() (Resp, *http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, c.endpointURL(path, nil), nil)
+		if err != nil {
+			var zero Resp
+			return zero, nil, fmt.Errorf("creating %s request: %w", method, err)
+		}
+		res, _, _, resp, err := ep.IssueRequest(ctx, req, body)
+		return res, resp, err
+	}
+	res, resp, err := issue()
+	if err != nil && c.invalidateOnUnauthorized(err) && retry {
+		res, resp, err = issue()
+	}
 	if err != nil {
 		var zero Resp
 		return zero, resp, err
@@ -129,10 +217,26 @@ func doMutate[Req, Resp any](ctx context.Context, c *Client, method, path string
 
 func doDelete(ctx context.Context, c *Client, path string) error {
 	ep := operations.NewEndpoint[struct{}](c.opOpts...)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.endpointURL(path, nil), nil)
-	if err != nil {
-		return fmt.Errorf("creating DELETE request: %w", err)
+	issue := func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.endpointURL(path, nil), nil)
+		if err != nil {
+			return fmt.Errorf("creating DELETE request: %w", err)
+		}
+		_, _, _, _, err = ep.IssueRequest(ctx, req)
+		return err
 	}
-	_, _, _, _, err = ep.IssueRequest(ctx, req)
+	err := issue()
+	if err != nil && c.invalidateOnUnauthorized(err) {
+		err = issue()
+	}
 	return err
+}
+
+// accountPath returns the trader API path for accountHash followed by
+// suffix, which must be empty or start with "/".
+func accountPath(accountHash, suffix string) (string, error) {
+	if accountHash == "" {
+		return "", errors.New("schwab: accountHash must not be empty")
+	}
+	return traderPrefix + "/accounts/" + url.PathEscape(accountHash) + suffix, nil
 }

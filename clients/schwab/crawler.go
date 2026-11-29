@@ -29,16 +29,13 @@ func init() {
 }
 
 // OptionChainCrawlerOptions configures an option chain crawler for a single
-// underlying symbol.
+// underlying symbol. The embedded OptionChainQuery specifies the symbol and
+// the parameters used for each request; its FromDate and ToDate are
+// overridden for each expiration date crawled.
 type OptionChainCrawlerOptions struct {
-	Symbol                 string
-	ContractType           string
-	IncludeUnderlyingQuote bool
-	Strategy               string
-	Range                  string
-	Entitlement            string
-	Concurrency            int
-	BaseURL                string
+	OptionChainQuery
+	Concurrency int
+	BaseURL     string
 }
 
 // NewOptionChainCrawler creates an operations.Crawler that downloads all
@@ -109,19 +106,14 @@ type optionChainFetcher struct {
 
 func (f *optionChainFetcher) Fetch(ctx context.Context, expChain ExpirationChain, ch chan<- []content.Object[OptionChain, operations.Response]) error {
 	total := len(expChain.ExpirationList)
-	if total == 0 {
-		return nil
-	}
-	sem := make(chan struct{}, f.opts.Concurrency)
-	var g errgroup.T
+	// Every goroutine started must have finished before Fetch returns since
+	// the caller, operations.Crawler.Run, closes ch once Fetch returns.
+	g := errgroup.WithConcurrency(&errgroup.T{}, f.opts.Concurrency)
 	for i, exp := range expChain.ExpirationList {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case sem <- struct{}{}:
+		if ctx.Err() != nil {
+			break
 		}
 		g.Go(func() error {
-			defer func() { <-sem }()
 			obj := f.fetchOne(ctx, exp, i+1, total)
 			select {
 			case <-ctx.Done():
@@ -131,7 +123,10 @@ func (f *optionChainFetcher) Fetch(ctx context.Context, expChain ExpirationChain
 			}
 		})
 	}
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (f *optionChainFetcher) fetchOne(ctx context.Context, exp Expiration, current, total int) content.Object[OptionChain, operations.Response] {
@@ -140,20 +135,11 @@ func (f *optionChainFetcher) fetchOne(ctx context.Context, exp Expiration, curre
 	}
 	obj.Response.Current = int64(current)
 	obj.Response.Total = int64(total)
+	obj.Response.When = time.Now().Truncate(0)
 
-	q := url.Values{}
-	q.Set("symbol", f.opts.Symbol)
-	q.Set("contractType", f.opts.ContractType)
-	q.Set("fromDate", exp.ExpirationDate)
-	q.Set("toDate", exp.ExpirationDate)
-	if f.opts.IncludeUnderlyingQuote {
-		q.Set("includeUnderlyingQuote", "true")
-	}
-	setIfNotEmpty(q, "strategy", f.opts.Strategy)
-	setIfNotEmpty(q, "range", f.opts.Range)
-	setIfNotEmpty(q, "entitlement", f.opts.Entitlement)
-
-	u := f.opts.BaseURL + marketDataPrefix + "/chains?" + q.Encode()
+	q := f.opts.OptionChainQuery
+	q.FromDate, q.ToDate = exp.ExpirationDate, exp.ExpirationDate
+	u := f.opts.BaseURL + marketDataPrefix + "/chains?" + q.values().Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		obj.Response.Error = content.Error(err)
@@ -166,7 +152,6 @@ func (f *optionChainFetcher) fetchOne(ctx context.Context, exp Expiration, curre
 	}
 	obj.Value = chain
 	obj.Response.Encoding = enc
-	obj.Response.When = time.Now().Truncate(0)
 	obj.Response.Bytes = body
 	obj.Response.FromHTTPResponse(resp)
 	return obj

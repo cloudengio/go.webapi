@@ -65,8 +65,10 @@ func routeTransport(t *testing.T, checkAuth bool, routes map[string]roundTripFun
 		if fn, ok := routes[key]; ok {
 			return fn(req)
 		}
-		t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
-		return nil, nil
+		// RoundTrip may run on goroutines other than the test's, where
+		// t.Fatalf must not be called.
+		t.Errorf("unexpected request: %s %s", req.Method, req.URL.String())
+		return jsonResponse(http.StatusNotFound, nil), nil
 	}
 }
 
@@ -101,7 +103,8 @@ func mockTokenTransport(t *testing.T, tokenCalls *atomic.Int32) roundTripFunc {
 		body, _ := io.ReadAll(req.Body)
 		form, err := url.ParseQuery(string(body))
 		if err != nil {
-			t.Fatalf("parse form: %v", err)
+			t.Errorf("parse form: %v", err)
+			return jsonResponse(http.StatusBadRequest, nil), nil
 		}
 		n := tokenCalls.Add(1)
 		switch form.Get("grant_type") {
@@ -126,8 +129,8 @@ func mockTokenTransport(t *testing.T, tokenCalls *atomic.Int32) roundTripFunc {
 				ExpiresIn:    1800,
 			}), nil
 		default:
-			t.Fatalf("unexpected grant_type %q", form.Get("grant_type"))
-			return nil, nil
+			t.Errorf("unexpected grant_type %q", form.Get("grant_type"))
+			return jsonResponse(http.StatusBadRequest, nil), nil
 		}
 	}
 }
@@ -238,8 +241,14 @@ func mockTraderTransport(t *testing.T) roundTripFunc {
 			return jsonResponse(http.StatusOK, Account{SecuritiesAccount: SecuritiesAccount{AccountNumber: "1234"}}), nil
 		},
 		"GET /trader/v1/orders": func(req *http.Request) (*http.Response, error) {
-			if req.URL.Query().Get("status") != "FILLED" {
+			q := req.URL.Query()
+			if q.Get("status") != "FILLED" {
 				t.Errorf("expected status=FILLED, got %q", req.URL.RawQuery)
+			}
+			for _, k := range []string{"fromEnteredTime", "toEnteredTime"} {
+				if _, err := time.Parse(apiTimeLayout, q.Get(k)); err != nil {
+					t.Errorf("%v: %q is not in the API time format: %v", k, q.Get(k), err)
+				}
 			}
 			return jsonResponse(http.StatusOK, []Order{{OrderID: 42, Status: "FILLED"}}), nil
 		},
@@ -305,7 +314,8 @@ func TestTraderOrderQueries(t *testing.T) {
 	ctx := context.Background()
 	c := newTestClient(t, mockTraderTransport(t))
 
-	orders, err := c.Orders(ctx, OrdersQuery{MaxResults: 10, Status: "FILLED"})
+	now := time.Now()
+	orders, err := c.Orders(ctx, OrdersQuery{MaxResults: 10, Status: "FILLED", FromEnteredTime: now.Add(-time.Hour), ToEnteredTime: now})
 	if err != nil || len(orders) != 1 || orders[0].OrderID != 42 {
 		t.Fatalf("Orders: %+v, err=%v", orders, err)
 	}
@@ -519,9 +529,8 @@ func TestOptionChainCrawler(t *testing.T) {
 	}))
 
 	crawler, err := c.NewOptionChainCrawler(OptionChainCrawlerOptions{
-		Symbol:                 "AAPL",
-		IncludeUnderlyingQuote: true,
-		Concurrency:            2,
+		OptionChainQuery: OptionChainQuery{Symbol: "AAPL", IncludeUnderlyingQuote: true},
+		Concurrency:      2,
 	})
 	if err != nil {
 		t.Fatalf("NewOptionChainCrawler: %v", err)

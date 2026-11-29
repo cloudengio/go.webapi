@@ -47,6 +47,11 @@ func (c *Client) OptionChain(ctx context.Context, opts OptionChainQuery) (Option
 	if opts.Symbol == "" {
 		return OptionChain{}, errors.New("schwab: symbol must not be empty")
 	}
+	return doGet[OptionChain](ctx, c, marketDataPrefix+"/chains", opts.values())
+}
+
+// values returns the query parameters for the /chains endpoint.
+func (opts OptionChainQuery) values() url.Values {
 	q := url.Values{}
 	q.Set("symbol", opts.Symbol)
 	setIfNotEmpty(q, "contractType", opts.ContractType)
@@ -67,7 +72,7 @@ func (c *Client) OptionChain(ctx context.Context, opts OptionChainQuery) (Option
 	setIfNotEmpty(q, "expMonth", opts.ExpMonth)
 	setIfNotEmpty(q, "optionType", opts.OptionType)
 	setIfNotEmpty(q, "entitlement", opts.Entitlement)
-	return doGet[OptionChain](ctx, c, marketDataPrefix+"/chains", q)
+	return q
 }
 
 // OptionExpirationChain returns option expiration dates for symbol.

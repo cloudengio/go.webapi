@@ -7,15 +7,14 @@ package schwab
 import (
 	"context"
 	"iter"
-	"sync"
 
 	"cloudeng.io/algo/container/stream"
 )
 
 // OptionChains returns an iterator over OptionChain results for query.
 //
-// When query already bounds the request (via FromDate, ToDate, ExpMonth, or
-// StrikeCount), OptionChains performs a single direct OptionChain lookup and
+// When query already bounds the expirations requested (via FromDate, ToDate
+// or ExpMonth), OptionChains performs a single direct OptionChain lookup and
 // yields that result. Otherwise, it transparently fetches all expiration dates
 // via OptionExpirationChain and streams the OptionChain for each expiration
 // using cloudeng.io/algo/container/stream (supporting stream.WithConcurrency,
@@ -35,25 +34,26 @@ func (c *Client) OptionChains(ctx context.Context, query OptionChainQuery, opts 
 	}
 }
 
-// OptionChainScanner returns a *stream.Scanner[OptionChain] for query.
-// Callers must call Close on the returned scanner when done.
-func (c *Client) OptionChainScanner(_ context.Context, query OptionChainQuery, opts ...stream.Option) *stream.Scanner[OptionChain] {
+// OptionChainScanner returns a *stream.Scanner[OptionChain] for query, see
+// OptionChains. ctx is used to look up the expiration dates for an unbounded
+// query, which happens on the first call to Scan, and must remain valid for as
+// long as the scanner is used; the option chains themselves are fetched using
+// the context passed to Scan. Callers must call Close on the returned scanner
+// when done.
+func (c *Client) OptionChainScanner(ctx context.Context, query OptionChainQuery, opts ...stream.Option) *stream.Scanner[OptionChain] {
 	if query.ContractType == "" {
 		query.ContractType = "ALL"
 	}
 	if isBoundedOptionChainQuery(query) {
-		var once sync.Once
+		// A PopN is only called by one goroutine at a time.
+		done := false
 		return stream.NewScanner(func(ctx context.Context, items []OptionChain) (int, bool, error) {
-			var (
-				chain OptionChain
-				err   error
-				ran   bool
-			)
-			once.Do(func() {
-				ran = true
-				chain, err = c.OptionChain(ctx, query)
-			})
-			if !ran || err != nil {
+			if done {
+				return 0, true, nil
+			}
+			done = true
+			chain, err := c.OptionChain(ctx, query)
+			if err != nil {
 				return 0, true, err
 			}
 			items[0] = chain
@@ -61,7 +61,7 @@ func (c *Client) OptionChainScanner(_ context.Context, query OptionChainQuery, o
 		}, opts...)
 	}
 
-	expScanner := c.expirationScanner(query.Symbol, opts...)
+	expScanner := c.expirationScanner(ctx, query.Symbol, opts...)
 	return stream.Map(expScanner, func(ctx context.Context, exp Expiration) (OptionChain, error) {
 		q := query
 		q.FromDate = exp.ExpirationDate
@@ -70,27 +70,31 @@ func (c *Client) OptionChainScanner(_ context.Context, query OptionChainQuery, o
 	}, opts...)
 }
 
+// isBoundedOptionChainQuery reports whether q restricts the expirations
+// returned, in which case a single request suffices.
 func isBoundedOptionChainQuery(q OptionChainQuery) bool {
-	return q.FromDate != "" || q.ToDate != "" || q.ExpMonth != "" || q.StrikeCount > 0
+	return q.FromDate != "" || q.ToDate != "" || q.ExpMonth != ""
 }
 
-func (c *Client) expirationScanner(symbol string, opts ...stream.Option) *stream.Scanner[Expiration] {
+// expirationScanner returns a scanner over the expirations for symbol, which
+// are looked up, using ctx, on its first call. stream.Map scans its input with
+// a context of its own, so ctx is used rather than that passed to the PopN
+// to honor the caller's deadline and values.
+func (c *Client) expirationScanner(ctx context.Context, symbol string, opts ...stream.Option) *stream.Scanner[Expiration] {
 	var (
-		once sync.Once
-		exps []Expiration
-		idx  int
+		loaded bool
+		exps   []Expiration
+		idx    int
 	)
-	return stream.NewScanner(func(ctx context.Context, items []Expiration) (int, bool, error) {
-		var initErr error
-		once.Do(func() {
-			var res ExpirationChain
-			res, initErr = c.OptionExpirationChain(ctx, symbol)
-			if initErr == nil {
-				exps = res.ExpirationList
+	// A PopN is only called by one goroutine at a time.
+	return stream.NewScanner(func(_ context.Context, items []Expiration) (int, bool, error) {
+		if !loaded {
+			loaded = true
+			res, err := c.OptionExpirationChain(ctx, symbol)
+			if err != nil {
+				return 0, true, err
 			}
-		})
-		if initErr != nil {
-			return 0, true, initErr
+			exps = res.ExpirationList
 		}
 		if idx >= len(exps) {
 			return 0, true, nil
