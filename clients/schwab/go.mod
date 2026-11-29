@@ -11,7 +11,7 @@ require (
 
 require (
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278 // indirect
-	cloudeng.io/logging v0.0.0-20261128182720-0bd27e24c402 // indirect
+	cloudeng.io/logging v0.0.0-20261129012102-a44bd3b64ff5 // indirect
 )
 
 replace cloudeng.io/webapi/operations => ../../operations
