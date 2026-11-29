@@ -304,7 +304,11 @@ repeat the operation.
 func WithRateController(rc *ratecontrol.Controller, statusCodes ...int) Option
 ```
 WithRateController sets the rate controller to use to enforce rate control
-and backoff.
+and backoff. Requests that fail with a retryable network error, or with one
+of statusCodes, are retried according to the rate controller's backoff
+algorithm, eg. ratecontrol.WithExponentialBackoff. If no backoff algorithm
+is configured, which is the default, such requests are not retried and the
+failure is returned immediately.
 
 
 ```go
