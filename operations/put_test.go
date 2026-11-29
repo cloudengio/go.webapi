@@ -7,6 +7,7 @@ package operations_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -902,5 +903,62 @@ func TestIssuePutPostBodyClosedOnErrorStatus(t *testing.T) {
 	}
 	if n := tr.unclosedCount(); n != 0 {
 		t.Errorf("%d response body/bodies not closed after IssuePutPostRequest error status", n)
+	}
+}
+
+func TestPostNoRetries(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	rc := ratecontrol.New(ratecontrol.WithExponentialBackoff(time.Millisecond, 5, true))
+	ep := operations.NewPutEndpoint[int, int](
+		operations.WithRateController(rc, http.StatusTooManyRequests),
+		operations.WithNoRetries())
+	_, _, _, err := ep.Post(ctx, srv.URL, 1)
+	var oerr *operations.Error
+	if !errors.As(err, &oerr) || oerr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("got %v, want *operations.Error with status 429", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Errorf("got %v calls, want 1", calls)
+	}
+}
+
+// timeoutTransport always fails with a retryable network timeout.
+type timeoutTransport struct{ calls int }
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func (tt *timeoutTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	tt.calls++
+	return nil, timeoutErr{}
+}
+
+func TestPostNoRetriesNetworkError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tt := &timeoutTransport{}
+	ep := operations.NewPutEndpoint[int, int](
+		operations.WithHTTPClient(&http.Client{Transport: tt}),
+		operations.WithNoRetries())
+	if _, _, _, err := ep.Post(ctx, "http://example.invalid/", 1); err == nil {
+		t.Fatal("expected an error")
+	}
+	if tt.calls != 1 {
+		t.Errorf("got %v calls, want 1", tt.calls)
 	}
 }

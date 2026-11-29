@@ -178,7 +178,7 @@ func prepareRequestBody(req *http.Request, retries int) error {
 func (opts *options) attemptRequest(ctx context.Context, req *http.Request, backoff ratecontrol.Backoff, retries int, start time.Time) (*http.Response, error) {
 	resp, err := opts.client.Do(req)
 	if err != nil {
-		if !opts.isErrorRetryableAndLog(ctx, req, err) {
+		if opts.noRetries || !opts.isErrorRetryableAndLog(ctx, req, err) {
 			return nil, handleError(err, "", 0, opts.isSuccessCode, retries)
 		}
 		if done, _ := backoff.Wait(ctx, nil); done {
@@ -190,6 +190,9 @@ func (opts *options) attemptRequest(ctx context.Context, req *http.Request, back
 	}
 	if opts.isBackoffCode(resp.StatusCode) {
 		resp.Body.Close()
+		if opts.noRetries {
+			return nil, handleError(nil, resp.Status, resp.StatusCode, opts.isSuccessCode, retries)
+		}
 		if done, _ := backoff.Wait(ctx, resp); done {
 			logBackoff(ctx, "application backoff giving up", req, retries, time.Since(start), true, err)
 			return nil, handleError(nil, resp.Status, resp.StatusCode, opts.isSuccessCode, retries)
