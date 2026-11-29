@@ -3,10 +3,10 @@ module cloudeng.io/webapi/clients/papersapp
 go 1.27.0
 
 require (
-	cloudeng.io/file v0.0.0-20261128024402-46910e85ea6d
-	cloudeng.io/logging v0.0.0-20261128024402-46910e85ea6d
+	cloudeng.io/file v0.0.0-20261129012102-a44bd3b64ff5
+	cloudeng.io/logging v0.0.0-20261129012102-a44bd3b64ff5
 	cloudeng.io/path v0.0.10-0.20260312171538-61fcde6ce278
-	cloudeng.io/webapi/operations v0.0.0-20260510204434-243224b8f05a
+	cloudeng.io/webapi/operations v0.0.0-20261129014204-4abe07aa1882
 	github.com/go-openapi/errors v0.22.9
 	github.com/go-openapi/strfmt v0.27.4
 	github.com/go-openapi/swag v0.29.2
@@ -14,11 +14,11 @@ require (
 )
 
 require (
-	cloudeng.io/algo v0.0.0-20261128024402-46910e85ea6d // indirect
-	cloudeng.io/cmdutil v0.0.0-20261128024402-46910e85ea6d // indirect
+	cloudeng.io/algo v0.0.0-20261129012102-a44bd3b64ff5 // indirect
+	cloudeng.io/cmdutil v0.0.0-20261129012102-a44bd3b64ff5 // indirect
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278 // indirect
-	cloudeng.io/os v0.0.0-20261128024402-46910e85ea6d // indirect
-	cloudeng.io/sync v0.0.12-0.20260804222138-e9281ed260ba // indirect
+	cloudeng.io/os v0.0.0-20261129012102-a44bd3b64ff5 // indirect
+	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24 // indirect
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b // indirect
 	github.com/go-openapi/jsonpointer v1.0.3 // indirect
 	github.com/go-openapi/swag/cmdutils v0.29.2 // indirect
