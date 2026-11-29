@@ -430,3 +430,51 @@ func TestMaxResponseBytes(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+// TestNoBackoffDoesNotRetry verifies that, without a backoff algorithm,
+// failed requests are not retried, rather than being retried indefinitely
+// and without pause.
+func TestNoBackoffDoesNotRetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Retryable network error, default rate controller.
+	tt := &timeoutTransport{}
+	ep := operations.NewEndpoint[int](operations.WithHTTPClient(&http.Client{Transport: tt}))
+	_, _, _, err := ep.Get(ctx, "http://example.invalid/")
+	var oerr *operations.Error
+	if !errors.As(err, &oerr) || ctx.Err() != nil {
+		t.Fatalf("got %v, want an *operations.Error before the deadline", err)
+	}
+	if tt.calls != 1 {
+		t.Errorf("network error: got %v calls, want 1", tt.calls)
+	}
+
+	// Backoff status code with a rate controller that has no backoff.
+	handler := webapitestutil.NewRetryHandler(3)
+	srv := webapitestutil.NewServer(handler)
+	defer srv.Close()
+	ep = operations.NewEndpoint[int](operations.WithRateController(ratecontrol.New(), http.StatusTooManyRequests))
+	_, _, _, err = ep.Get(ctx, srv.URL)
+	if !errors.As(err, &oerr) || oerr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("got %v, want *operations.Error with status 429", err)
+	}
+}
+
+// TestBackoffRetriesNetworkError verifies that retryable network errors are
+// retried when a backoff algorithm is configured, until it gives up.
+func TestBackoffRetriesNetworkError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tt := &timeoutTransport{}
+	rc := ratecontrol.New(ratecontrol.WithExponentialBackoff(time.Millisecond, 3, true))
+	ep := operations.NewEndpoint[int](
+		operations.WithHTTPClient(&http.Client{Transport: tt}),
+		operations.WithRateController(rc))
+	if _, _, _, err := ep.Get(ctx, "http://example.invalid/"); err == nil {
+		t.Fatal("expected an error")
+	}
+	if tt.calls != 4 {
+		t.Errorf("got %v calls, want 4 (1 + 3 retries)", tt.calls)
+	}
+}

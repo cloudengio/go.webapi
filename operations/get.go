@@ -128,6 +128,7 @@ func doRequest[T any](ctx context.Context, opts *options, req *http.Request, han
 	}
 	req = req.Clone(ctx)
 	backoff := opts.rateController.Backoff()
+	retry := opts.canRetry(backoff)
 	start := time.Now()
 	authSet := false
 	for {
@@ -146,7 +147,7 @@ func doRequest[T any](ctx context.Context, opts *options, req *http.Request, han
 		if err := prepareRequestBody(req, retries); err != nil {
 			return result, nil, nil, handleError(err, "", 0, opts.isSuccessCode, retries)
 		}
-		resp, err := opts.attemptRequest(ctx, req, backoff, retries, start)
+		resp, err := opts.attemptRequest(ctx, req, backoff, retry, retries, start)
 		if err != nil {
 			return result, nil, nil, err
 		}
@@ -175,10 +176,28 @@ func prepareRequestBody(req *http.Request, retries int) error {
 	return nil
 }
 
-func (opts *options) attemptRequest(ctx context.Context, req *http.Request, backoff ratecontrol.Backoff, retries int, start time.Time) (*http.Response, error) {
+// canRetry reports whether a failed request may be retried using backoff.
+// Retries are only made when a backoff algorithm has been configured, via
+// the rate controller, and WithNoRetries has not been specified. In
+// particular, ratecontrol.NoBackoff, the default, never finishes and does not
+// delay, so retrying with it would retry indefinitely and without pause.
+func (opts *options) canRetry(backoff ratecontrol.Backoff) bool {
+	if opts.noRetries || backoff == nil {
+		return false
+	}
+	switch backoff.(type) {
+	case ratecontrol.NoBackoff, *ratecontrol.NoBackoff:
+		return false
+	}
+	return true
+}
+
+// attemptRequest issues req once. It returns a nil response and a nil error
+// if the request is to be retried, which is only the case if retry is true.
+func (opts *options) attemptRequest(ctx context.Context, req *http.Request, backoff ratecontrol.Backoff, retry bool, retries int, start time.Time) (*http.Response, error) {
 	resp, err := opts.client.Do(req)
 	if err != nil {
-		if opts.noRetries || !opts.isErrorRetryableAndLog(ctx, req, err) {
+		if !retry || !opts.isErrorRetryableAndLog(ctx, req, err) {
 			return nil, handleError(err, "", 0, opts.isSuccessCode, retries)
 		}
 		if done, _ := backoff.Wait(ctx, nil); done {
@@ -190,7 +209,7 @@ func (opts *options) attemptRequest(ctx context.Context, req *http.Request, back
 	}
 	if opts.isBackoffCode(resp.StatusCode) {
 		resp.Body.Close()
-		if opts.noRetries {
+		if !retry {
 			return nil, handleError(nil, resp.Status, resp.StatusCode, opts.isSuccessCode, retries)
 		}
 		if done, _ := backoff.Wait(ctx, resp); done {
