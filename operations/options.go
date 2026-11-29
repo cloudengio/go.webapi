@@ -44,6 +44,7 @@ type options struct {
 	successCodes       []int
 	decOpts            []jsontext.Options
 	maxResponseBytes   int64
+	noRetries          bool
 }
 
 func handleOptions(options *options, putPost bool, opts ...Option) {
@@ -82,6 +83,20 @@ func WithRateController(rc *ratecontrol.Controller, statusCodes ...int) Option {
 	return func(o *options) {
 		o.backoffStatusCodes = statusCodes
 		o.rateController = rc
+	}
+}
+
+// WithNoRetries disables all retries: a request is issued at most once and
+// any network error, or response with one of the backoff status codes
+// configured via WithRateController, is returned immediately as an *Error,
+// regardless of the rate controller's backoff. Rate limiting, ie. waiting
+// before the request is issued, still applies. Use it for requests that are
+// not idempotent, such as those that create orders or make payments, where
+// a request that timed out may still have been processed by the server and
+// retrying it could repeat the operation.
+func WithNoRetries() Option {
+	return func(o *options) {
+		o.noRetries = true
 	}
 }
 

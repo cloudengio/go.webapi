@@ -288,6 +288,19 @@ or negative, which is the default.
 
 
 ```go
+func WithNoRetries() Option
+```
+WithNoRetries disables all retries: a request is issued at most once and any
+network error, or response with one of the backoff status codes configured
+via WithRateController, is returned immediately as an *Error, regardless of
+the rate controller's backoff. Rate limiting, ie. waiting before the request
+is issued, still applies. Use it for requests that are not idempotent,
+such as those that create orders or make payments, where a request that
+timed out may still have been processed by the server and retrying it could
+repeat the operation.
+
+
+```go
 func WithRateController(rc *ratecontrol.Controller, statusCodes ...int) Option
 ```
 WithRateController sets the rate controller to use to enforce rate control
