@@ -4,14 +4,7 @@
 
 package operations
 
-import (
-	"context"
-	"net/http"
-)
+import "cloudeng.io/net/http/httpauth"
 
-// Auth represents an authorization mechanism.
-type Auth interface {
-	// WithAuthorization adds an authorization header or other required
-	// authorization information to the provided http.Request.
-	WithAuthorization(context.Context, *http.Request) error
-}
+// Auth represents an authorization mechanism for outbound HTTP requests.
+type Auth = httpauth.Authorizer
