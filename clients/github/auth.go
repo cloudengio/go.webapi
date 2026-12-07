@@ -14,7 +14,7 @@ import (
 	"cloudeng.io/webapi/operations/apitokens"
 )
 
-// BearerToken implements operations.Auth for GitHub personal access tokens
+// BearerToken implements httpauth.Authorizer for GitHub personal access tokens
 // and GitHub Apps installation tokens. The token is retrieved from the context
 // via the apitokens package using the configured KeyID.
 type BearerToken struct {
@@ -22,7 +22,7 @@ type BearerToken struct {
 	KeyID   string
 }
 
-// WithAuthorization implements operations.Auth. It sets the Authorization
+// WithAuthorization implements httpauth.Authorizer. It sets the Authorization
 // header and the required GitHub API headers on the request.
 func (bt BearerToken) WithAuthorization(ctx context.Context, req *http.Request) error {
 	token, ok := apitokens.TokenFromContext(ctx, bt.KeyUser, bt.KeyID)

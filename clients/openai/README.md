@@ -72,16 +72,16 @@ type APIKey struct {
 	Key    string
 }
 ```
-APIKey implements operations.Auth for an API key. A Header of Authorization,
-or an empty Header, carries the key as 'Bearer <key>'; any other header, eg.
-api-key or x-api-key, carries it as is.
+APIKey implements httpauth.Authorizer for an API key. A Header of
+Authorization, or an empty Header, carries the key as 'Bearer <key>';
+any other header, eg. api-key or x-api-key, carries it as is.
 
 ### Methods
 
 ```go
 func (k APIKey) WithAuthorization(_ context.Context, req *http.Request) error
 ```
-WithAuthorization implements operations.Auth.
+WithAuthorization implements httpauth.Authorizer.
 
 
 
@@ -350,10 +350,10 @@ other than localhost.
 
 
 ```go
-func WithAuth(auth operations.Auth) Option
+func WithAuth(auth httpauth.Authorizer) Option
 ```
-WithAuth specifies the operations.Auth used to authorize requests, eg.
-one that obtains a key using cloudeng.io/webapi/operations/apitokens.
+WithAuth specifies the httpauth.Authorizer used to authorize requests,
+eg. one that obtains a key using cloudeng.io/webapi/operations/apitokens.
 It takes precedence over WithAPIKey.
 
 

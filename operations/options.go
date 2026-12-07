@@ -18,6 +18,7 @@ import (
 
 	"cloudeng.io/algo/ratecontrol"
 	"cloudeng.io/logging/ctxlog"
+	"cloudeng.io/net/http/httpauth"
 )
 
 // Signer represents a function that can be used to sign requests, e.g. by
@@ -33,7 +34,7 @@ type Option func(o *options)
 type options struct {
 	backoffStatusCodes []int
 	rateController     *ratecontrol.Controller
-	auth               Auth
+	auth               httpauth.Authorizer
 	unmarshal          Unmarshal
 	encoding           Encoding
 	marshal            Marshal
@@ -104,8 +105,8 @@ func WithNoRetries() Option {
 	}
 }
 
-// WithAuth specifies the instance of Auth to use when making requests.
-func WithAuth(a Auth) Option {
+// WithAuth specifies the instance of httpauth.Authorizer to use when making requests.
+func WithAuth(a httpauth.Authorizer) Option {
 	return func(o *options) {
 		o.auth = a
 	}

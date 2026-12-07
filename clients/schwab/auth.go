@@ -134,7 +134,7 @@ func WithTokenSkew(skew time.Duration) AuthOption {
 }
 
 // Authenticator implements OAuth 2.0 Authorization Code and Refresh Token flows
-// for the Schwab Developer API and satisfies cloudeng.io/webapi/operations.Auth.
+// for the Schwab Developer API and satisfies cloudeng.io/net/http/httpauth.Authorizer.
 type Authenticator struct {
 	clientID     string
 	clientSecret string
@@ -260,7 +260,7 @@ func (a *Authenticator) Invalidate() {
 	a.token.ExpiresAt = time.Time{}
 }
 
-// WithAuthorization implements operations.Auth by setting the Bearer token
+// WithAuthorization implements httpauth.Authorizer by setting the Bearer token
 // on req, refreshing the token first if necessary.
 func (a *Authenticator) WithAuthorization(ctx context.Context, req *http.Request) error {
 	tok, err := a.Token(ctx)

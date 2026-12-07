@@ -194,7 +194,7 @@ type Authenticator struct {
 ```
 Authenticator implements OAuth 2.0 Authorization Code and
 Refresh Token flows for the Schwab Developer API and satisfies
-cloudeng.io/webapi/operations.Auth.
+cloudeng.io/net/http/httpauth.Authorizer.
 
 ### Functions
 
@@ -249,8 +249,8 @@ if the access token is expired or within the configured skew window.
 ```go
 func (a *Authenticator) WithAuthorization(ctx context.Context, req *http.Request) error
 ```
-WithAuthorization implements operations.Auth by setting the Bearer token on
-req, refreshing the token first if necessary.
+WithAuthorization implements httpauth.Authorizer by setting the Bearer token
+on req, refreshing the token first if necessary.
 
 
 
@@ -690,10 +690,10 @@ Option configures a Client.
 ### Functions
 
 ```go
-func WithAuth(auth operations.Auth) Option
+func WithAuth(auth httpauth.Authorizer) Option
 ```
-WithAuth sets the operations.Auth implementation (such as *Authenticator)
-used to authorize API requests.
+WithAuth sets the httpauth.Authorizer implementation (such as
+*Authenticator) used to authorize API requests.
 
 If auth also implements Invalidate() (as *Authenticator does), it is called
 when a request is rejected with 401 Unauthorized so that the next request

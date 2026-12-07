@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"cloudeng.io/net/http/httpauth"
 	"cloudeng.io/webapi/operations"
 )
 
@@ -48,7 +49,7 @@ const (
 
 type options struct {
 	httpClient    *http.Client
-	auth          operations.Auth
+	auth          httpauth.Authorizer
 	apiKey        string
 	authHeader    string
 	model         string
@@ -88,10 +89,10 @@ func WithAuthHeader(header string) Option {
 	}
 }
 
-// WithAuth specifies the operations.Auth used to authorize requests, eg.
+// WithAuth specifies the httpauth.Authorizer used to authorize requests, eg.
 // one that obtains a key using cloudeng.io/webapi/operations/apitokens.
 // It takes precedence over WithAPIKey.
-func WithAuth(auth operations.Auth) Option {
+func WithAuth(auth httpauth.Authorizer) Option {
 	return func(o *options) {
 		o.auth = auth
 	}
@@ -143,7 +144,7 @@ func WithOperationsOptions(opts ...operations.Option) Option {
 	}
 }
 
-// APIKey implements operations.Auth for an API key. A Header of
+// APIKey implements httpauth.Authorizer for an API key. A Header of
 // Authorization, or an empty Header, carries the key as 'Bearer <key>';
 // any other header, eg. api-key or x-api-key, carries it as is.
 type APIKey struct {
@@ -151,7 +152,7 @@ type APIKey struct {
 	Key    string
 }
 
-// WithAuthorization implements operations.Auth.
+// WithAuthorization implements httpauth.Authorizer.
 func (k APIKey) WithAuthorization(_ context.Context, req *http.Request) error {
 	header := cmp.Or(k.Header, authorizationHeader)
 	if strings.EqualFold(header, authorizationHeader) {

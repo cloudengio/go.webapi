@@ -138,7 +138,7 @@ func TestChatOptions(t *testing.T) {
 		t.Errorf("unexpected Authorization header: %q", got)
 	}
 
-	// An operations.Auth.
+	// An httpauth.Authorizer.
 	c = newClient(t, srv.URL+"/v1", openai.WithAPIKey("ignored"), openai.WithAuth(openai.APIKey{Key: "other"}))
 	if _, err := c.Chat(ctx, openai.ChatRequest{Model: "m"}); err != nil {
 		t.Fatal(err)
