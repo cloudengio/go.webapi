@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"cloudeng.io/net/http/httpauth"
 	"cloudeng.io/webapi/operations"
 )
 
@@ -37,14 +38,14 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
-// WithAuth sets the operations.Auth implementation (such as *Authenticator)
+// WithAuth sets the httpauth.Authorizer implementation (such as *Authenticator)
 // used to authorize API requests.
 //
 // If auth also implements Invalidate() (as *Authenticator does), it is called
 // when a request is rejected with 401 Unauthorized so that the next request
 // obtains a fresh access token; idempotent requests (GET and DELETE) are then
 // retried once.
-func WithAuth(auth operations.Auth) Option {
+func WithAuth(auth httpauth.Authorizer) Option {
 	return func(c *Client) {
 		if auth != nil {
 			c.auth = auth
@@ -93,7 +94,7 @@ func WithOperationOptions(opts ...operations.Option) Option {
 type Client struct {
 	baseURL    string
 	opOpts     []operations.Option
-	auth       operations.Auth
+	auth       httpauth.Authorizer
 	orderGuard *OrderGuard
 }
 
@@ -126,11 +127,11 @@ func (c *Client) OrderGuard() *OrderGuard {
 	return c.orderGuard
 }
 
-// clientAuth wraps the configured operations.Auth so that a failure to
+// clientAuth wraps the configured httpauth.Authorizer so that a failure to
 // authorize a request, which happens before the request is sent, can be
 // distinguished from a failure to complete it.
 type clientAuth struct {
-	auth operations.Auth
+	auth httpauth.Authorizer
 }
 
 func (a *clientAuth) WithAuthorization(ctx context.Context, req *http.Request) error {

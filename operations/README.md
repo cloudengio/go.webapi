@@ -29,13 +29,6 @@ supplied handler for each Object crawled.
 
 
 ## Types
-### Type Auth
-```go
-type Auth = httpauth.Authorizer
-```
-Auth represents an authorization mechanism for outbound HTTP requests.
-
-
 ### Type CrawlHandler
 ```go
 type CrawlHandler[EndpointT any] func(context.Context, []content.Object[EndpointT, Response]) error
@@ -238,9 +231,10 @@ Streams.
 ### Functions
 
 ```go
-func WithAuth(a Auth) Option
+func WithAuth(a httpauth.Authorizer) Option
 ```
-WithAuth specifies the instance of Auth to use when making requests.
+WithAuth specifies the instance of httpauth.Authorizer to use when making
+requests.
 
 
 ```go
